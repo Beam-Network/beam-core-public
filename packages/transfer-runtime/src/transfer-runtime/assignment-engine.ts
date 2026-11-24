@@ -42,6 +42,7 @@ export const ROOM_TRANSFER_DIRECT_CAPABILITY = "room.transfer.direct.v1";
 export const ROOM_TRANSFER_E2EE_CAPABILITY = "room.transfer.e2ee.v2";
 export const ROOM_STORAGE_SCHEMA_VERSION = "room-storage-transfer/v2";
 export const ROOM_STORAGE_CAPABILITY = "room.transfer.storage.v2";
+export const ROOM_TRANSFER_LEASE_RENEWAL_CAPABILITY = "room.transfer.lease_renewal.v1";
 export const TRANSFER_MULTIPART_CAPABILITY = "transfer.multipart";
 export const TRANSFER_MULTIPART_PROTOCOL_VERSION = 2;
 export const TRANSFER_MULTIPART_FANOUT_CAPABILITY = "transfer.multipart.fanout.v1";
@@ -150,13 +151,23 @@ export function supportsNormalTransferCapability(
 	return normalTransferCapabilityEligibility(manifest).eligible;
 }
 
+export function supportsLeaseRenewal(
+	manifest: CapabilityManifest | null | undefined,
+): boolean {
+	return Boolean(manifest?.capabilities.includes(ROOM_TRANSFER_LEASE_RENEWAL_CAPABILITY)
+		&& manifest.protocols.some((protocol) =>
+			protocol.name === ROOM_TRANSFER_LEASE_RENEWAL_CAPABILITY && protocol.min <= 1 && protocol.max >= 1
+		));
+}
+
 export function supportsRoomTransfer(
 	manifest: CapabilityManifest | null | undefined,
 	protocolVersion = 1,
 ): boolean {
 	return supportsCapability(manifest, ROOM_TRANSFER_PROTOCOL, protocolVersion)
 		&& supportsCapability(manifest, ROOM_TRANSFER_DIRECT_CAPABILITY, protocolVersion)
-		&& supportsCapability(manifest, ROOM_TRANSFER_E2EE_CAPABILITY, protocolVersion);
+		&& supportsCapability(manifest, ROOM_TRANSFER_E2EE_CAPABILITY, protocolVersion)
+		&& supportsLeaseRenewal(manifest);
 }
 
 /** Hybrid work requires explicit support; an MLS-only participant is ineligible.
@@ -170,7 +181,8 @@ export function supportsRoomStorage(
 	protocolVersion = 1,
 ): boolean {
 	return supportsCapability(manifest, ROOM_TRANSFER_PROTOCOL, protocolVersion)
-		&& supportsCapability(manifest, ROOM_STORAGE_CAPABILITY, protocolVersion);
+		&& supportsCapability(manifest, ROOM_STORAGE_CAPABILITY, protocolVersion)
+		&& supportsLeaseRenewal(manifest);
 }
 
 export interface RoomSourceCoverageRange {

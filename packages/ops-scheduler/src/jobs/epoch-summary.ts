@@ -2,6 +2,7 @@
 
 import {
 	computeRawScore,
+	workloadWeights,
 	adjustEmissionWeights,
 	toUint16Weights,
 	type SellWeightState,
@@ -38,7 +39,7 @@ export interface QualifiedOrchestratorWeightInput {
 	hotkey: string;
 	uid: number | null;
 	stakeTao: number;
-    profiles: readonly {workload:'standard_transfers'|'room_transfers';pool:'qualified';prismFinalScore:number;epochVerifiedBytes:number}[];
+    profiles: readonly {workload:'standard_transfers'|'room_transfers';pool:'qualified';prismFinalScore:number;epochVerifiedBytes:number;dayVerifiedBytes:number}[];
 	penaltyMultiplier: number;
   sellState: SellWeightState;
   fraudReportReward: number;
@@ -74,6 +75,7 @@ export interface EpochSummaryRepository {
 	loadChainSnapshot(): Promise<ChainEpochSnapshot | null>;
 	loadLastRecordedEpoch(): Promise<number | null>;
 	loadQualifiedOrchestrators(): Promise<QualifiedOrchestratorWeightInput[]>;
+	loadBilledCreditsByWorkload(): Promise<ReadonlyMap<string, number>>;
 	countCompletedProductionTasks(windows: readonly EpochTaskWindow[]): Promise<EpochTaskCount[]>;
 	transaction<T>(operation: (store: EpochSummaryStore) => Promise<T>): Promise<T>;
 }
@@ -140,10 +142,17 @@ export function buildEpochSummary(input: {
 	blocksPerEpoch: number;
 	orchestrators: readonly QualifiedOrchestratorWeightInput[];
 	epochTaskCounts: ReadonlyMap<string, number>;
+	billedCreditsByWorkload: ReadonlyMap<string, number>;
 }): { rows: EpochSummaryRow[]; totals: EpochSummaryTotals } {
-	const rawScores = input.orchestrators.map((orchestrator) =>
-    computeRawScore(orchestrator.verifiedUploadedMib),
-	);
+	const verifiedBytesByWorkload = new Map<string, number>();
+	for (const orchestrator of input.orchestrators) for (const profile of orchestrator.profiles)
+		verifiedBytesByWorkload.set(profile.workload, (verifiedBytesByWorkload.get(profile.workload) ?? 0) + profile.dayVerifiedBytes);
+	const weights = workloadWeights([...verifiedBytesByWorkload].map(([workload, verifiedBytes]) => ({
+		workload, verifiedBytes, billedCredits: input.billedCreditsByWorkload.get(workload) ?? 0,
+	})));
+	const rawScores = input.orchestrators.map((orchestrator) => computeRawScore(
+		Object.fromEntries(orchestrator.profiles.map((profile) => [profile.workload, profile.dayVerifiedBytes / 1048576])), weights,
+	));
     const prismFinalScores=input.orchestrators.map(o=>{
       const bytes=o.profiles.reduce((sum,p)=>sum+p.epochVerifiedBytes,0);
       return bytes>0?o.profiles.reduce((sum,p)=>sum+p.epochVerifiedBytes*p.prismFinalScore,0)/bytes:0;
@@ -199,9 +208,10 @@ export async function materializeCurrentEpoch(
 	const refreshPrevious = chain.currentEpoch > 0
 		&& (lastRecordedEpoch === null || lastRecordedEpoch < chain.currentEpoch);
 	const windows = buildEpochTaskWindows(chain, now, refreshPrevious);
-	const [orchestrators, counts] = await Promise.all([
+	const [orchestrators, counts, billedCreditsByWorkload] = await Promise.all([
 		repository.loadQualifiedOrchestrators(),
 		repository.countCompletedProductionTasks(windows),
+		repository.loadBilledCreditsByWorkload(),
 	]);
 	const currentCounts = taskCountMap(counts, chain.currentEpoch);
 	const previousCounts = taskCountMap(counts, chain.currentEpoch - 1);
@@ -218,6 +228,7 @@ export async function materializeCurrentEpoch(
 		blocksPerEpoch: chain.blocksPerEpoch,
 		orchestrators,
 		epochTaskCounts: currentCounts,
+		billedCreditsByWorkload,
 	});
 
 	await repository.transaction(async (store) => {

@@ -6,7 +6,7 @@
  * rewarded base share, excluding received redistribution.
  */
 
-export const PRISM_WEIGHT_FORMULA_VERSION = "tier_multiplier_verified_uploaded_mib_x_fraud_report_reward_x_accumulated_allowance_x_sell_allowance_x_penalty_v9";
+export const PRISM_WEIGHT_FORMULA_VERSION = "tier_multiplier_workload_bill_share_mib_x_fraud_report_reward_x_accumulated_allowance_x_sell_allowance_x_penalty_v10";
 export const FRAUD_REPORT_BONUS_PERCENTAGES = { critical: 30, high: 20, medium: 10, low: 5 } as const;
 
 export function fraudReportReward(bonusPercentages: readonly number[]): number {
@@ -40,8 +40,36 @@ export interface TieredWeightResult {
 	tierShares: Record<EmissionTier, number>;
 }
 
-export function computeRawScore(verifiedUploadedMib: number): number {
-  return Number.isFinite(verifiedUploadedMib) ? Math.max(0, verifiedUploadedMib) : 0;
+export interface WorkloadVolume {
+	workload: string;
+	verifiedBytes: number;
+	billedCredits: number;
+}
+
+export interface WorkloadWeight extends WorkloadVolume {
+	share: number;
+	multiplier: number;
+}
+
+export function workloadWeights(volumes: readonly WorkloadVolume[]): WorkloadWeight[] {
+	const counted = volumes.map((volume) => {
+		const verifiedBytes = safeScore(volume.verifiedBytes);
+		return { workload: volume.workload, verifiedBytes, billedCredits: verifiedBytes > 0 ? safeScore(volume.billedCredits) : 0 };
+	});
+	const bytes = counted.reduce((sum, volume) => sum + volume.verifiedBytes, 0);
+	const billed = counted.reduce((sum, volume) => sum + volume.billedCredits, 0);
+	return counted.map((volume) => {
+		const byteShare = bytes > 0 ? volume.verifiedBytes / bytes : 0;
+		if (!(billed > 0)) return { ...volume, share: byteShare, multiplier: 1 };
+		const share = volume.billedCredits / billed;
+		return { ...volume, share, multiplier: byteShare > 0 ? share / byteShare : 1 };
+	});
+}
+
+export function computeRawScore(mibByWorkload: Readonly<Record<string, number>>, weights: readonly WorkloadWeight[]): number {
+	const multipliers = new Map(weights.map((weight) => [weight.workload, weight.multiplier]));
+	const raw = Object.entries(mibByWorkload).reduce((sum, [workload, mib]) => sum + safeScore(mib) * (multipliers.get(workload) ?? 1), 0);
+	return Math.round(raw * 1e6) / 1e6;
 }
 
 function safeScore(value: number): number {
@@ -225,8 +253,7 @@ export function recalculateSnapshotAfterRewardExpiry(
     });
     if (included.length !== row.rewardIds.length) adjusted = true;
     const reward = fraudReportReward(included.map((award) => award.bonusPercentage));
-    return { ...row, rewardIds: included.map((award) => award.id), fraudReportReward: reward,
-      rawScore: computeRawScore(row.verifiedUploadedMib) };
+    return { ...row, rewardIds: included.map((award) => award.id), fraudReportReward: reward };
   });
   const tiers = normalizeWeightsWithEmissionTiers(rows);
   const weights = adjusted ? adjustEmissionWeights(rows.map((row, i) => ({

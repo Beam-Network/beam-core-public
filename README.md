@@ -11,5 +11,5 @@ These files are maintained as self-contained public copies of the current BeamCo
 | `packages/transfer-runtime/src/transfer-runtime/assignment-engine.ts` | Assignment and recovery allocation pipeline used in production, including transfer and Room capability eligibility. |
 | `packages/ops-scheduler/src/prism/scoring.ts` | PRISM score computation. |
 | `packages/ops-scheduler/src/jobs/prism-score-updater.ts` | Job that aggregates DB inputs and updates PRISM metrics. |
-| `packages/ops-scheduler/src/jobs/epoch-summary.ts` | Job that converts qualified PRISM scores, completed production tasks and each workload's list-price credits billed for its counted work from the PRISM evidence window into validator weights. |
+| `packages/ops-scheduler/src/jobs/epoch-summary.ts` | Job that converts qualified PRISM scores, completed production tasks and each workload's credits charged in the PRISM evidence window into validator weights. |
 | `packages/ops-scheduler/src/jobs/epoch-summary-math.ts` | Pure raw-score and normalization helpers used by the epoch summary job. |

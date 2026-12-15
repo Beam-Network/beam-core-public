@@ -41,6 +41,7 @@ export interface QualifiedOrchestratorWeightInput {
 	stakeTao: number;
     profiles: readonly {workload:'standard_transfers'|'room_transfers';pool:'qualified';prismFinalScore:number;epochVerifiedBytes:number;dayVerifiedBytes:number}[];
 	penaltyMultiplier: number;
+	humanVerified: boolean;
   sellState: SellWeightState;
   fraudReportReward: number;
   fraudReportRewardIds: readonly string[];
@@ -143,6 +144,7 @@ export function buildEpochSummary(input: {
 	orchestrators: readonly QualifiedOrchestratorWeightInput[];
 	epochTaskCounts: ReadonlyMap<string, number>;
 	billedCreditsByWorkload: ReadonlyMap<string, number>;
+	unverifiedWeightFactor: number;
 }): { rows: EpochSummaryRow[]; totals: EpochSummaryTotals } {
 	const verifiedBytesByWorkload = new Map<string, number>();
 	for (const orchestrator of input.orchestrators) for (const profile of orchestrator.profiles)
@@ -166,13 +168,16 @@ export function buildEpochSummary(input: {
 			rawScore: rawScores[index] ?? 0,
 		})),
 	);
+  const penalties = input.orchestrators.map((orchestrator) =>
+    orchestrator.penaltyMultiplier * (orchestrator.humanVerified ? 1 : input.unverifiedWeightFactor));
   const adjusted = adjustEmissionWeights(input.orchestrators.map((orchestrator, i) => ({
     tierWeight: normalized.weights[i]!, reportReward: orchestrator.fraudReportReward,
-    penalty: orchestrator.penaltyMultiplier, sellState: orchestrator.sellState,
+    penalty: penalties[i]!, sellState: orchestrator.sellState,
   })));
   const uint16 = toUint16Weights(adjusted.weights);
 	const rows = input.orchestrators.map((orchestrator, index): EpochSummaryRow => ({
 		...orchestrator,
+		penaltyMultiplier: penalties[index]!,
 		epoch: input.epoch,
 		emissionPrismTiebreakScore: prismFinalScores[index] ?? 0,
 		epochTaskDoneCount: input.epochTaskCounts.get(orchestrator.id) ?? 0,
@@ -200,6 +205,7 @@ export function buildEpochSummary(input: {
 
 export async function materializeCurrentEpoch(
 	repository: EpochSummaryRepository,
+	unverifiedWeightFactor: number,
 	now = new Date(),
 ): Promise<EpochMaterializationResult | null> {
 	const chain = await repository.loadChainSnapshot();
@@ -229,6 +235,7 @@ export async function materializeCurrentEpoch(
 		orchestrators,
 		epochTaskCounts: currentCounts,
 		billedCreditsByWorkload,
+		unverifiedWeightFactor,
 	});
 
 	await repository.transaction(async (store) => {

@@ -220,6 +220,42 @@ export function toUint16Weights(weights: readonly number[]): number[] {
   return units;
 }
 
+export const BURN_UID = 0;
+
+export interface WorkloadShareCurve {
+  zeroBytes: number;
+  fullBytes: number;
+  decay: number;
+}
+
+export function workloadRawShare(paidVerifiedBytes: number, curve: WorkloadShareCurve): number {
+  const bytes = safeScore(paidVerifiedBytes);
+  if (bytes >= curve.fullBytes) return 1;
+  if (bytes <= curve.zeroBytes || curve.fullBytes <= curve.zeroBytes) return 0;
+  return (bytes - curve.zeroBytes) / (curve.fullBytes - curve.zeroBytes);
+}
+
+export function workloadMinerShare(rawShare: number, previous: { share: number; epochsElapsed: number } | null, decay: number): number {
+  const raw = Math.min(1, safeScore(rawShare));
+  if (!previous) return raw;
+  const prior = Math.min(1, safeScore(previous.share));
+  if (raw >= prior) return raw;
+  return Math.max(raw, prior - safeScore(decay) * Math.max(1, Math.floor(safeScore(previous.epochsElapsed))));
+}
+
+export function servedWeightVector(miners: readonly { uid: number; weight: number }[], minerShare: number, recipientUid = BURN_UID) {
+  const share = Math.min(1, safeScore(minerShare));
+  const total = sumWeights(miners.map(row => safeScore(row.weight)));
+  const uids = [recipientUid];
+  const weights = [total > 0 ? 1 - share : 1];
+  for (const row of miners) {
+    const part = total > 0 ? share * safeScore(row.weight) / total : 0;
+    if (row.uid === recipientUid) weights[0] = weights[0]! + part;
+    else { uids.push(row.uid); weights.push(part); }
+  }
+  return { uids, weights, uint16Weights: toUint16Weights(weights) };
+}
+
 export interface RewardSnapshotInput extends TieredWeightInput {
   penaltyMultiplier: number;
   sellState: SellWeightState;

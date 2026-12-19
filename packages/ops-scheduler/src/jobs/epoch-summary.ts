@@ -9,6 +9,9 @@ import {
 	normalizeWeightsWithEmissionTiers,
 	PRISM_WEIGHT_FORMULA_VERSION,
 	type EmissionTier,
+	workloadMinerShare,
+	workloadRawShare,
+	type WorkloadShareCurve,
 } from "./epoch-summary-math.js";
 
 const BLOCK_MS = 12_000;
@@ -70,6 +73,15 @@ export interface EpochSummaryTotals {
 	currentBlock: number;
 	blocksPerEpoch: number;
 	formulaVersion: string;
+	workloadShare: WorkloadShareRecord | null;
+}
+
+export interface WorkloadShareRecord {
+	measuredEpoch: number;
+	paidVerifiedBytes: number;
+	rawShare: number;
+	minerShare: number;
+	recipientUid: number | null;
 }
 
 export interface EpochSummaryRepository {
@@ -78,6 +90,9 @@ export interface EpochSummaryRepository {
 	loadQualifiedOrchestrators(): Promise<QualifiedOrchestratorWeightInput[]>;
 	loadBilledCreditsByWorkload(): Promise<ReadonlyMap<string, number>>;
 	countCompletedProductionTasks(windows: readonly EpochTaskWindow[]): Promise<EpochTaskCount[]>;
+	loadPaidVerifiedBytes(window: EpochTaskWindow): Promise<number>;
+	loadPreviousMinerShare(beforeEpoch: number): Promise<{ epoch: number; share: number } | null>;
+	loadWorkloadShareRecipientUid(): Promise<number | null>;
 	transaction<T>(operation: (store: EpochSummaryStore) => Promise<T>): Promise<T>;
 }
 
@@ -199,14 +214,35 @@ export function buildEpochSummary(input: {
 			currentBlock: input.currentBlock,
 			blocksPerEpoch: input.blocksPerEpoch,
 			formulaVersion: PRISM_WEIGHT_FORMULA_VERSION,
+			workloadShare: null,
 		},
 	};
+}
+
+export async function measureWorkloadShare(
+	repository: EpochSummaryRepository,
+	chain: ChainEpochSnapshot,
+	curve: WorkloadShareCurve,
+	now: Date,
+): Promise<WorkloadShareRecord | null> {
+	const measured = buildEpochTaskWindows(chain, now, true).find((window) => window.epoch === chain.currentEpoch - 1);
+	if (!measured) return null;
+	const [paidVerifiedBytes, previous, recipientUid] = await Promise.all([
+		repository.loadPaidVerifiedBytes(measured),
+		repository.loadPreviousMinerShare(chain.currentEpoch),
+		repository.loadWorkloadShareRecipientUid(),
+	]);
+	const rawShare = workloadRawShare(paidVerifiedBytes, curve);
+	const minerShare = workloadMinerShare(rawShare,
+		previous ? { share: previous.share, epochsElapsed: chain.currentEpoch - previous.epoch } : null, curve.decay);
+	return { measuredEpoch: measured.epoch, paidVerifiedBytes, rawShare, minerShare, recipientUid };
 }
 
 export async function materializeCurrentEpoch(
 	repository: EpochSummaryRepository,
 	unverifiedWeightFactor: number,
 	now = new Date(),
+	workloadShareCurve: WorkloadShareCurve | null = null,
 ): Promise<EpochMaterializationResult | null> {
 	const chain = await repository.loadChainSnapshot();
 	if (chain === null) return null;
@@ -237,6 +273,7 @@ export async function materializeCurrentEpoch(
 		billedCreditsByWorkload,
 		unverifiedWeightFactor,
 	});
+	if (workloadShareCurve) summary.totals.workloadShare = await measureWorkloadShare(repository, chain, workloadShareCurve, now);
 
 	await repository.transaction(async (store) => {
 		if (backfilledEpochs.length) await store.backfillEmptyTotals(backfilledEpochs, chain);
